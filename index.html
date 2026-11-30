@@ -64,7 +64,7 @@
     <div id="toast-container" class="fixed top-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0"></div>
 
     <!-- Modal Global -->
-    <div id="modal-root" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 overflow-y-auto">
+    <div id="modal-root" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto">
         <div id="modal-card" class="bg-white rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden transform transition-all my-auto"></div>
     </div>
 
@@ -96,6 +96,7 @@
         proctorView: 'monitoring',
         loginPortalRole: 'admin',
         lastRegisteredUsername: '',
+        lastAutosaveText: '',
         mobileSidebarOpen: false,
         activeExamSessionId: null,
         activeQuestionIdx: 0,
@@ -109,7 +110,8 @@
             questionSubject: '',
             questionSearch: '',
             proctorExam: '',
-            resultExam: ''
+            resultExam: '',
+            auditSearch: ''
         }
     };
 
@@ -354,6 +356,23 @@
         }
 
         await reloadDBFromStorage(false);
+
+        const currentUser = getCurrentUser();
+        if (currentUser && currentUser.role === 'student') {
+            const st = DB.students.find(s => String(s.userId) === String(currentUser.id));
+            if (st) {
+                const activeSess = DB.sessions.find(s => s.studentId === st.id && s.status === 'in_progress');
+                if (activeSess) {
+                    if (new Date(activeSess.deadlineAt).getTime() <= Date.now()) {
+                        submitExamSession(activeSess.id, true);
+                        return;
+                    } else {
+                        UIState.activeExamSessionId = activeSess.id;
+                    }
+                }
+            }
+        }
+
         renderApp();
     }
 
@@ -469,7 +488,7 @@
 
     function fmtDate(val) {
         if (!val) return '-';
-        const d = new Date(val);
+        const d = parseLocalDatetime(val) || new Date(val);
         if (isNaN(d.getTime())) return String(val);
         return d.toLocaleString('id-ID', {
             day: '2-digit',
@@ -478,6 +497,17 @@
             hour: '2-digit',
             minute: '2-digit'
         });
+    }
+
+    function parseLocalDatetime(val) {
+        if (!val) return null;
+        if (val instanceof Date) return val;
+        const m = String(val).match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+        if (m) {
+            return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), 0);
+        }
+        const d = new Date(val);
+        return isNaN(d.getTime()) ? null : d;
     }
 
     function nextId(arr) {
@@ -610,9 +640,8 @@
             UIState.examTimerInterval = null;
         }
 
-        if (!DB || !DB.initialized) {
-            renderInitialSetupWizard();
-            return;
+        if (!DB) {
+            DB = createEmptyDB();
         }
 
         const user = getCurrentUser();
@@ -638,109 +667,272 @@
     }
 
     // ============================================================================
-    // 4. INITIAL SETUP WIZARD (HANYA 1 KALI & TERSIMPAN PERMANEN)
+    // 4. REGISTRASI ADMIN & PEMULIHAN LUPA PASSWORD ADMIN (DI LAYAR AWAL)
     // ============================================================================
-    function renderInitialSetupWizard() {
-        document.getElementById('app').innerHTML = `
-            <div class="min-h-screen bg-gradient-to-br from-navy-950 via-navy-900 to-brand-blue flex items-center justify-center p-4">
-                <div class="bg-white rounded-3xl shadow-2xl max-w-xl w-full overflow-hidden">
-                    <div class="bg-navy-900 text-white px-6 py-5 flex items-center gap-4 border-b border-white/10">
-                        ${getLogoHtml('w-12 h-12')}
-                        <div>
-                            <span class="px-2.5 py-0.5 rounded-full bg-brand-cyan/20 text-brand-cyan text-[10px] font-bold uppercase tracking-wider">Aktivasi Sistem Permanen (1x)</span>
-                            <h1 class="font-extrabold text-base sm:text-lg mt-1">CBT SMP NEGERI 38 BANDAR LAMPUNG</h1>
-                            <p class="text-xs text-slate-300">Konfigurasi awal identitas sekolah & akun Super Administrator.</p>
-                        </div>
-                    </div>
-
-                    <form onsubmit="handleInitialSetup(event)" class="p-6 space-y-4">
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            <div>
-                                <label class="block text-xs font-semibold text-slate-600 mb-1">Nama Sekolah *</label>
-                                <input id="setup-school" required value="SMP Negeri 38 Bandar Lampung" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm">
-                            </div>
-                            <div>
-                                <label class="block text-xs font-semibold text-slate-600 mb-1">Tahun Ajaran *</label>
-                                <input id="setup-year" required value="2026/2027" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm">
-                            </div>
-                        </div>
-
-                        <div class="pt-2 border-t border-slate-100">
-                            <div class="text-xs font-bold text-navy-900 uppercase tracking-wider mb-3">Akun Super Administrator Permanen</div>
-                            <div class="space-y-3">
-                                <div>
-                                    <label class="block text-xs font-semibold text-slate-600 mb-1">Nama Lengkap Admin *</label>
-                                    <input id="setup-fullname" required placeholder="Contoh: Administrator CBT SMPN 38" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm">
-                                </div>
-                                <div>
-                                    <label class="block text-xs font-semibold text-slate-600 mb-1">Username Login Admin *</label>
-                                    <input id="setup-username" required autocomplete="off" placeholder="Contoh: admin" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm">
-                                </div>
-                                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                    <div>
-                                        <label class="block text-xs font-semibold text-slate-600 mb-1">Password (Min. 6 Karakter) *</label>
-                                        <input id="setup-pass" type="password" required minlength="6" placeholder="Masukkan password" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm">
-                                    </div>
-                                    <div>
-                                        <label class="block text-xs font-semibold text-slate-600 mb-1">Konfirmasi Password *</label>
-                                        <input id="setup-pass2" type="password" required minlength="6" placeholder="Ulangi password" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm">
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-
-                        <button type="submit" class="w-full py-3 rounded-xl bg-navy-900 hover:bg-brand-blue text-white font-bold text-sm shadow-md transition">
-                            <i class="fa-solid fa-shield-check mr-2"></i>Simpan Permanen & Lanjut ke Menu Login
-                        </button>
-
-                        <div class="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-                            <span>Sudah punya file backup database (.json)?</span>
-                            <label class="cursor-pointer text-brand-blue font-semibold hover:underline">
-                                <i class="fa-solid fa-upload mr-1"></i>Restore dari Backup
-                                <input type="file" accept=".json" onchange="handleInitialRestore(event)" class="hidden">
-                            </label>
-                        </div>
-                    </form>
-                </div>
-            </div>
-        `;
+    function getAdminUsers() {
+        return (DB && Array.isArray(DB.users))
+            ? DB.users.filter(u => u.role === 'super_admin' || u.role === 'admin')
+            : [];
     }
 
-    window.handleInitialSetup = async function(e) {
+    window.openAdminRegisterModal = function() {
+        const admins = getAdminUsers();
+        const isFirstAdmin = admins.length === 0;
+
+        openModal(isFirstAdmin ? 'Registrasi Akun Admin Utama' : 'Registrasi Akun Admin Baru', `
+            <form onsubmit="handleAdminRegister(event)" class="space-y-3.5">
+                <div class="p-3 rounded-xl bg-blue-50 border border-blue-200 text-xs text-navy-900 leading-relaxed">
+                    ${isFirstAdmin
+                        ? '<i class="fa-solid fa-circle-info text-brand-blue mr-1.5"></i>Buat akun <strong>Administrator Utama</strong>. Data akan tersimpan permanen dan langsung masuk ke Dashboard.'
+                        : '<i class="fa-solid fa-shield-halved text-brand-blue mr-1.5"></i>Sudah ada Admin terdaftar. Masukkan <strong>PIN Pemulihan</strong> Admin yang ada untuk mendaftarkan Admin baru.'}
+                </div>
+
+                ${isFirstAdmin ? `
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">Nama Sekolah *</label>
+                        <input id="reg-school" required value="${esc(DB.settings.schoolName)}" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">Tahun Ajaran *</label>
+                        <input id="reg-year" required value="${esc(DB.settings.academicYear)}" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm">
+                    </div>
+                </div>
+                ` : `
+                <div>
+                    <label class="block text-xs font-semibold text-slate-600 mb-1">PIN Pemulihan Admin Sebelumnya *</label>
+                    <input id="reg-auth-pin" type="password" required placeholder="Masukkan PIN Pemulihan Admin utama" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm">
+                </div>
+                `}
+
+                <div>
+                    <label class="block text-xs font-semibold text-slate-600 mb-1">Nama Lengkap Admin *</label>
+                    <input id="reg-fullname" required placeholder="Contoh: Operator CBT SMPN 38" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm">
+                </div>
+
+                <div>
+                    <label class="block text-xs font-semibold text-slate-600 mb-1">Username Login Admin *</label>
+                    <input id="reg-username" required autocomplete="off" placeholder="Contoh: admin" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm">
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">Password Baru (Min. 4 Karakter) *</label>
+                        <input id="reg-pass" type="password" required minlength="4" placeholder="Buat password" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">Konfirmasi Password *</label>
+                        <input id="reg-pass2" type="password" required minlength="4" placeholder="Ulangi password" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm">
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block text-xs font-semibold text-slate-600 mb-1">Kode / PIN Pemulihan Password (Catat PIN Ini!) *</label>
+                    <input id="reg-recovery-pin" required minlength="4" placeholder="Contoh: 383838 (Dipakai jika lupa password)" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-mono">
+                </div>
+
+                <div class="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100">
+                    <label class="cursor-pointer text-xs text-brand-blue font-semibold hover:underline">
+                        <i class="fa-solid fa-upload mr-1"></i>Restore Backup (.json)
+                        <input type="file" accept=".json" onchange="handleInitialRestore(event)" class="hidden">
+                    </label>
+                    <div class="flex gap-2">
+                        <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border text-xs font-semibold">Batal</button>
+                        <button type="submit" class="px-4 py-2 rounded-xl bg-navy-900 hover:bg-brand-blue text-white text-xs font-bold">
+                            <i class="fa-solid fa-user-check mr-1.5"></i>Daftar & Masuk
+                        </button>
+                    </div>
+                </div>
+            </form>
+        `, 'max-w-lg');
+    };
+
+    window.handleAdminRegister = async function(e) {
         e.preventDefault();
-        const schoolName = document.getElementById('setup-school').value.trim();
-        const academicYear = document.getElementById('setup-year').value.trim();
-        const fullName = document.getElementById('setup-fullname').value.trim();
-        const username = document.getElementById('setup-username').value.trim();
-        const pass = document.getElementById('setup-pass').value;
-        const pass2 = document.getElementById('setup-pass2').value;
+        const admins = getAdminUsers();
+        const isFirstAdmin = admins.length === 0;
+
+        if (!isFirstAdmin) {
+            const authPin = (document.getElementById('reg-auth-pin').value || '').trim();
+            const pinValid = admins.some(a => a.recoveryPin && a.recoveryPin === authPin);
+            if (!pinValid) {
+                showToast('PIN Pemulihan Admin utama tidak cocok!', 'danger');
+                return;
+            }
+        }
+
+        const fullName = document.getElementById('reg-fullname').value.trim();
+        const username = document.getElementById('reg-username').value.trim();
+        const pass = document.getElementById('reg-pass').value;
+        const pass2 = document.getElementById('reg-pass2').value;
+        const recoveryPin = document.getElementById('reg-recovery-pin').value.trim();
 
         if (pass !== pass2) {
             showToast('Konfirmasi password tidak cocok!', 'danger');
             return;
         }
+        if (DB.users.some(u => u.username.toLowerCase() === username.toLowerCase())) {
+            showToast(`Username '${username}' sudah terdaftar!`, 'danger');
+            return;
+        }
+
+        if (isFirstAdmin) {
+            const schoolEl = document.getElementById('reg-school');
+            const yearEl = document.getElementById('reg-year');
+            if (schoolEl && schoolEl.value.trim()) DB.settings.schoolName = schoolEl.value.trim();
+            if (yearEl && yearEl.value.trim()) DB.settings.academicYear = yearEl.value.trim();
+        }
 
         const { hash, salt } = await hashPassword(pass);
-        DB = createEmptyDB();
-        DB.initialized = true;
-        DB.settings.schoolName = schoolName;
-        DB.settings.academicYear = academicYear;
-        DB.users.push({
-            id: 1,
+        const newAdmin = {
+            id: nextId(DB.users),
             username,
             fullName,
-            role: 'super_admin',
+            role: isFirstAdmin ? 'super_admin' : 'admin',
             passwordHash: hash,
             passwordSalt: salt,
+            recoveryPin,
             isActive: true,
+            lastLogin: new Date().toISOString(),
             createdAt: new Date().toISOString()
-        });
-        addAudit('SYSTEM_INITIALIZED', 'System', `Aktivasi permanen sistem oleh Super Admin '${username}'`, DB.users[0]);
+        };
 
+        DB.initialized = true;
+        DB.users.push(newAdmin);
+        addAudit('ADMIN_REGISTERED', 'User', `Registrasi akun admin '${username}'`, newAdmin);
+        await saveDB(DB);
+
+        setCurrentUser(newAdmin);
+        UIState.currentView = 'dashboard';
+        closeModal();
+        showToast(`Selamat datang, ${fullName}! Akun Admin berhasil didaftarkan secara permanen.`, 'success');
+        renderApp();
+    };
+
+    window.openForgotAdminPasswordModal = function() {
+        const admins = getAdminUsers();
+        if (admins.length === 0) {
+            showToast('Belum ada akun Admin terdaftar. Silakan klik tombol "Registrasi Admin" terlebih dahulu.', 'warning');
+            openAdminRegisterModal();
+            return;
+        }
+
+        openModal('Pemulihan Lupa Password Admin', `
+            <div class="space-y-4">
+                <form onsubmit="handleForgotAdminPassword(event)" class="space-y-3">
+                    <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                        <i class="fa-solid fa-key text-amber-600 mr-1.5"></i>Pilih akun Admin Anda dan masukkan <strong>Kode / PIN Pemulihan</strong> untuk membuat password baru.
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">Pilih Akun Admin *</label>
+                        <select id="fp-admin-id" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white font-semibold">
+                            ${admins.map(a => `<option value="${a.id}">${esc(a.fullName)} (Username: ${esc(a.username)})</option>`).join('')}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">Kode / PIN Pemulihan *</label>
+                        <input id="fp-pin" required placeholder="Masukkan PIN pemulihan saat registrasi" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-mono">
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 mb-1">Password Baru *</label>
+                            <input id="fp-new-pass" type="password" required minlength="4" placeholder="Password baru" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 mb-1">Ulangi Password Baru *</label>
+                            <input id="fp-new-pass2" type="password" required minlength="4" placeholder="Konfirmasi password" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm">
+                        </div>
+                    </div>
+                    <div class="flex justify-end gap-2 pt-2">
+                        <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border text-xs font-semibold">Batal</button>
+                        <button type="submit" class="px-4 py-2 rounded-xl bg-navy-900 hover:bg-brand-blue text-white text-xs font-bold">Reset Password Sekarang</button>
+                    </div>
+                </form>
+
+                <div class="pt-3 border-t border-slate-200">
+                    <details class="text-xs">
+                        <summary class="cursor-pointer font-bold text-rose-700 hover:underline">
+                            <i class="fa-solid fa-life-ring mr-1"></i>Lupa Kode / PIN Pemulihan juga? Klik Reset Darurat
+                        </summary>
+                        <form onsubmit="handleEmergencyAdminReset(event)" class="mt-3 p-3.5 rounded-xl bg-rose-50 border border-rose-200 space-y-2.5">
+                            <p class="text-[11px] text-rose-800">Masukkan nama sekolah terdaftar (<strong>${esc(DB.settings.schoolName)}</strong>) untuk mereset password & PIN pemulihan Admin secara darurat.</p>
+                            <input id="em-school-verify" required placeholder="Ketik: ${esc(DB.settings.schoolName)}" class="w-full px-3 py-2 rounded-xl border border-rose-300 text-xs bg-white">
+                            <div class="grid grid-cols-2 gap-2">
+                                <input id="em-new-pass" type="password" required minlength="4" placeholder="Password Baru" class="w-full px-3 py-2 rounded-xl border border-rose-300 text-xs bg-white">
+                                <input id="em-new-pin" required minlength="4" placeholder="PIN Pemulihan Baru" class="w-full px-3 py-2 rounded-xl border border-rose-300 text-xs font-mono bg-white">
+                            </div>
+                            <button type="submit" class="w-full py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs">
+                                Reset Password & PIN Darurat
+                            </button>
+                        </form>
+                    </details>
+                </div>
+            </div>
+        `, 'max-w-lg');
+    };
+
+    window.handleForgotAdminPassword = async function(e) {
+        e.preventDefault();
+        const adminId = parseInt(document.getElementById('fp-admin-id').value, 10);
+        const pin = document.getElementById('fp-pin').value.trim();
+        const newPass = document.getElementById('fp-new-pass').value;
+        const newPass2 = document.getElementById('fp-new-pass2').value;
+
+        if (newPass !== newPass2) {
+            showToast('Konfirmasi password baru tidak cocok!', 'danger');
+            return;
+        }
+        const admin = DB.users.find(u => u.id === adminId);
+        if (!admin) return;
+
+        if (!admin.recoveryPin || admin.recoveryPin !== pin) {
+            showToast('Kode / PIN Pemulihan salah! Gunakan opsi Reset Darurat di bawah jika lupa PIN.', 'danger');
+            return;
+        }
+
+        const { hash, salt } = await hashPassword(newPass);
+        admin.passwordHash = hash;
+        admin.passwordSalt = salt;
+        admin.isActive = true;
+        delete LoginThrottle.attempts[`admin:${admin.username.toLowerCase()}`];
+
+        addAudit('ADMIN_PASSWORD_RESET', 'User', `Reset password admin '${admin.username}' via PIN Pemulihan`, admin);
         await saveDB(DB);
         UIState.loginPortalRole = 'admin';
-        UIState.lastRegisteredUsername = username;
-        showToast('Aktivasi permanen berhasil! Silakan login melalui portal Admin, Guru, atau Siswa.', 'success');
+        UIState.lastRegisteredUsername = admin.username;
+        closeModal();
+        showToast(`Password untuk '${admin.username}' berhasil diperbarui! Silakan masuk.`, 'success');
+        renderApp();
+    };
+
+    window.handleEmergencyAdminReset = async function(e) {
+        e.preventDefault();
+        const adminId = parseInt(document.getElementById('fp-admin-id').value, 10);
+        const schoolInput = document.getElementById('em-school-verify').value.trim().toLowerCase();
+        const expectedSchool = (DB.settings.schoolName || '').trim().toLowerCase();
+        const newPass = document.getElementById('em-new-pass').value;
+        const newPin = document.getElementById('em-new-pin').value.trim();
+
+        if (schoolInput !== expectedSchool) {
+            showToast('Nama sekolah tidak sesuai dengan data terdaftar!', 'danger');
+            return;
+        }
+        const admin = DB.users.find(u => u.id === adminId);
+        if (!admin) return;
+
+        const { hash, salt } = await hashPassword(newPass);
+        admin.passwordHash = hash;
+        admin.passwordSalt = salt;
+        admin.recoveryPin = newPin;
+        admin.isActive = true;
+        delete LoginThrottle.attempts[`admin:${admin.username.toLowerCase()}`];
+
+        addAudit('ADMIN_EMERGENCY_RESET', 'User', `Reset darurat password & PIN admin '${admin.username}'`, admin);
+        await saveDB(DB);
+        UIState.loginPortalRole = 'admin';
+        UIState.lastRegisteredUsername = admin.username;
+        closeModal();
+        showToast(`Password & PIN Pemulihan '${admin.username}' berhasil direset! Silakan login.`, 'success');
         renderApp();
     };
 
@@ -757,6 +949,7 @@
                 }
                 parsed.initialized = true;
                 await saveDB(parsed);
+                closeModal();
                 showToast('Database dipulihkan permanen. Silakan login.', 'success');
                 renderApp();
             } catch {
@@ -767,10 +960,13 @@
     };
 
     // ============================================================================
-    // 5. HALAMAN LOGIN (PILIHAN PORTAL: ADMIN, GURU, SISWA)
+    // 5. HALAMAN LOGIN (PILIHAN PORTAL: ADMIN, GURU, SISWA + REGISTRASI & LUPA SANDI)
     // ============================================================================
     function renderLoginPage() {
         const role = UIState.loginPortalRole || 'admin';
+        const admins = getAdminUsers();
+        const hasAdmin = admins.length > 0;
+
         const roleMeta = {
             admin: {
                 title: 'Login Administrator',
@@ -800,7 +996,7 @@
         document.getElementById('app').innerHTML = `
             <div class="min-h-screen bg-gradient-to-br from-navy-950 via-navy-900 to-brand-blue flex items-center justify-center p-4">
                 <div class="bg-white rounded-3xl shadow-2xl max-w-md w-full overflow-hidden">
-                    <div class="p-6 sm:p-8 text-center border-b border-slate-100">
+                    <div class="p-6 sm:p-7 text-center border-b border-slate-100">
                         <div class="flex justify-center mb-3">
                             ${getLogoHtml('w-16 h-16')}
                         </div>
@@ -808,8 +1004,7 @@
                         <p class="text-[11px] font-bold tracking-widest text-brand-blue uppercase mt-1">DIGITAL EXAMINATION SYSTEM</p>
                     </div>
 
-                    <div class="p-6 sm:p-7 space-y-5">
-                        <!-- 3 Tombol Pilihan Portal Login di Muka Aplikasi -->
+                    <div class="p-6 sm:p-7 space-y-4">
                         <div>
                             <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400 text-center mb-2">Pilih Portal Masuk</div>
                             <div class="grid grid-cols-3 gap-2 p-1.5 bg-slate-100 rounded-2xl">
@@ -831,7 +1026,19 @@
                             </div>
                         </div>
 
-                        <form onsubmit="handleLogin(event)" class="space-y-4">
+                        ${(role === 'admin' && !hasAdmin) ? `
+                            <div class="p-3.5 rounded-2xl bg-blue-50 border border-blue-200 text-xs text-navy-900 flex items-center justify-between gap-3">
+                                <div>
+                                    <div class="font-bold text-brand-blue">Belum Ada Akun Admin</div>
+                                    <div class="text-slate-600 mt-0.5">Silakan daftar akun Admin terlebih dahulu untuk mulai mengelola CBT.</div>
+                                </div>
+                                <button type="button" onclick="openAdminRegisterModal()" class="shrink-0 px-3 py-2 rounded-xl bg-brand-blue hover:bg-navy-900 text-white font-bold text-xs shadow-sm">
+                                    <i class="fa-solid fa-user-plus mr-1"></i>Daftar
+                                </button>
+                            </div>
+                        ` : ''}
+
+                        <form onsubmit="handleLogin(event)" class="space-y-3.5">
                             <div class="flex items-center justify-between">
                                 <span class="text-xs font-bold text-navy-900"><i class="fa-solid ${roleMeta.icon} text-brand-blue mr-1.5"></i>${roleMeta.title}</span>
                                 <span class="px-2 py-0.5 rounded-full bg-blue-50 text-brand-blue text-[10px] font-bold">${roleMeta.badge}</span>
@@ -847,7 +1054,14 @@
                             </div>
 
                             <div>
-                                <label class="block text-xs font-semibold text-slate-600 mb-1">Password / Sandi</label>
+                                <div class="flex items-center justify-between mb-1">
+                                    <label class="block text-xs font-semibold text-slate-600">Password / Sandi</label>
+                                    ${role === 'admin' ? `
+                                        <button type="button" onclick="openForgotAdminPasswordModal()" class="text-[11px] font-bold text-brand-blue hover:underline">
+                                            <i class="fa-solid fa-key mr-1"></i>Lupa Password Admin?
+                                        </button>
+                                    ` : ''}
+                                </div>
                                 <div class="relative">
                                     <i class="fa-solid fa-lock absolute left-3.5 top-3 text-slate-400 text-xs"></i>
                                     <input id="login-password" type="password" required placeholder="Masukkan Sandi"
@@ -859,6 +1073,19 @@
                                 <i class="fa-solid fa-right-to-bracket mr-2"></i>Masuk sebagai ${role === 'admin' ? 'Admin' : (role === 'teacher' ? 'Guru' : 'Siswa')}
                             </button>
                         </form>
+
+                        <div class="grid grid-cols-2 gap-2 pt-1">
+                            <button type="button" onclick="openAdminRegisterModal()"
+                                class="py-2.5 px-3 rounded-xl border-2 border-navy-900/15 bg-slate-50 hover:bg-blue-50 hover:border-brand-blue text-navy-900 font-bold text-xs flex items-center justify-center gap-1.5 transition">
+                                <i class="fa-solid fa-user-plus text-brand-blue"></i>
+                                <span>Registrasi Admin</span>
+                            </button>
+                            <button type="button" onclick="openForgotAdminPasswordModal()"
+                                class="py-2.5 px-3 rounded-xl border-2 border-amber-500/25 bg-amber-50/60 hover:bg-amber-100/70 text-amber-900 font-bold text-xs flex items-center justify-center gap-1.5 transition">
+                                <i class="fa-solid fa-unlock-keyhole text-amber-600"></i>
+                                <span>Lupa Password</span>
+                            </button>
+                        </div>
 
                         <div class="pt-3 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400">
                             <span>${esc(DB.settings.schoolName)} &bull; TA ${esc(DB.settings.academicYear)}</span>
@@ -1051,8 +1278,8 @@
                     <input id="mp-old" type="password" required class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm">
                 </div>
                 <div>
-                    <label class="block text-xs font-semibold text-slate-600 mb-1">Password Baru (Min. 6 Karakter) *</label>
-                    <input id="mp-new" type="password" required minlength="6" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm">
+                    <label class="block text-xs font-semibold text-slate-600 mb-1">Password Baru (Min. 4 Karakter) *</label>
+                    <input id="mp-new" type="password" required minlength="4" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm">
                 </div>
                 <div class="flex justify-end gap-2 pt-2">
                     <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border text-xs font-semibold">Batal</button>
@@ -1095,7 +1322,53 @@
             { label: 'Sesi Selesai', val: DB.sessions.filter(s => s.status === 'submitted' || s.status === 'expired').length, icon: 'fa-check-double', color: 'text-teal-600 bg-teal-50' }
         ];
 
+        const needsOnboarding = DB.classes.length === 0 || DB.subjects.length === 0 || DB.students.length === 0 || DB.questions.length === 0 || DB.exams.length === 0;
+
         container.innerHTML = `
+            ${needsOnboarding ? `
+            <div class="bg-gradient-to-r from-navy-900 to-brand-blue text-white rounded-2xl p-5 mb-6 shadow-sm">
+                <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+                    <div>
+                        <span class="px-2.5 py-0.5 rounded-full bg-brand-cyan/20 text-brand-cyan text-[10px] font-bold uppercase tracking-wider">Panduan Penggunaan Cepat</span>
+                        <h3 class="font-extrabold text-base mt-1">Alur Menyiapkan Ujian CBT dalam 4 Langkah Mudah</h3>
+                    </div>
+                    <button type="button" onclick="seedStarterTemplateData()" class="px-3.5 py-2 rounded-xl bg-white text-navy-900 hover:bg-cyan-50 font-bold text-xs shadow-sm">
+                        <i class="fa-solid fa-wand-magic-sparkles text-brand-blue mr-1.5"></i>Isi Contoh Data Awal (1 Kelas, Mapel & Soal)
+                    </button>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                    <button type="button" onclick="switchAdminView('classes')" class="text-left p-3.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 transition">
+                        <div class="flex items-center justify-between font-bold">
+                            <span>1. Buat Data Kelas</span>
+                            <i class="fa-solid ${DB.classes.length ? 'fa-circle-check text-emerald-300' : 'fa-arrow-right text-brand-cyan'}"></i>
+                        </div>
+                        <p class="text-slate-200 text-[11px] mt-1">Tambahkan kelas seperti 7A, 8A, 9A.</p>
+                    </button>
+                    <button type="button" onclick="switchAdminView('subjects')" class="text-left p-3.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 transition">
+                        <div class="flex items-center justify-between font-bold">
+                            <span>2. Mata Pelajaran</span>
+                            <i class="fa-solid ${DB.subjects.length ? 'fa-circle-check text-emerald-300' : 'fa-arrow-right text-brand-cyan'}"></i>
+                        </div>
+                        <p class="text-slate-200 text-[11px] mt-1">Buat mapel yang akan diujikan.</p>
+                    </button>
+                    <button type="button" onclick="switchAdminView('students')" class="text-left p-3.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 transition">
+                        <div class="flex items-center justify-between font-bold">
+                            <span>3. Input Data Siswa</span>
+                            <i class="fa-solid ${DB.students.length ? 'fa-circle-check text-emerald-300' : 'fa-arrow-right text-brand-cyan'}"></i>
+                        </div>
+                        <p class="text-slate-200 text-[11px] mt-1">Tambah siswa & cetak kartu login.</p>
+                    </button>
+                    <button type="button" onclick="switchAdminView('questions')" class="text-left p-3.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 transition">
+                        <div class="flex items-center justify-between font-bold">
+                            <span>4. Bank Soal & Ujian</span>
+                            <i class="fa-solid ${(DB.questions.length && DB.exams.length) ? 'fa-circle-check text-emerald-300' : 'fa-arrow-right text-brand-cyan'}"></i>
+                        </div>
+                        <p class="text-slate-200 text-[11px] mt-1">Input soal lalu buat jadwal ujian.</p>
+                    </button>
+                </div>
+            </div>
+            ` : ''}
+
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-6">
                 ${stats.map(s => `
                     <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs flex items-center justify-between">
@@ -1113,30 +1386,30 @@
             <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
                 <div class="lg:col-span-2 bg-white rounded-2xl p-5 border border-slate-200 shadow-xs">
                     <h3 class="font-bold text-sm text-navy-900 mb-3">Sebaran Siswa per Kelas</h3>
-                    <div class="h-56"><canvas id="chart-students-class"></canvas></div>
+                    <div class="h-60"><canvas id="chart-class-students"></canvas></div>
                 </div>
                 <div class="bg-white rounded-2xl p-5 border border-slate-200 shadow-xs">
                     <h3 class="font-bold text-sm text-navy-900 mb-3">Status Sesi Ujian</h3>
-                    <div class="h-56"><canvas id="chart-session-status"></canvas></div>
+                    <div class="h-60"><canvas id="chart-session-status"></canvas></div>
                 </div>
             </div>
 
-            <div class="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
-                <div class="px-5 py-3.5 border-b border-slate-200 font-bold text-sm text-navy-900 flex justify-between items-center">
-                    <span><i class="fa-solid fa-clock-rotate-left text-brand-blue mr-2"></i>Aktivitas Sistem Terbaru</span>
-                    <button onclick="switchAdminView('audit')" class="text-xs text-brand-blue hover:underline font-semibold">Lihat Semua</button>
+            <div class="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+                <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+                    <h3 class="font-bold text-sm text-navy-900"><i class="fa-solid fa-clock-rotate-left text-brand-blue mr-2"></i>Aktivitas Audit Terbaru</h3>
+                    <button onclick="switchAdminView('audit')" class="text-xs font-semibold text-brand-blue hover:underline">Lihat Semua</button>
                 </div>
                 <div class="overflow-x-auto">
                     <table class="w-full text-left text-xs">
                         <thead class="bg-slate-50 text-slate-500 uppercase">
-                            <tr><th class="px-4 py-3">Waktu</th><th class="px-4 py-3">Pengguna</th><th class="px-4 py-3">Aktivitas</th><th class="px-4 py-3">Keterangan</th></tr>
+                            <tr><th class="px-4 py-2.5">Waktu</th><th class="px-4 py-2.5">Pengguna</th><th class="px-4 py-2.5">Aktivitas</th><th class="px-4 py-2.5">Detail</th></tr>
                         </thead>
                         <tbody class="divide-y divide-slate-100">
                             ${DB.auditLogs.slice(0, 6).map(l => `
                                 <tr>
-                                    <td class="px-4 py-2.5 text-slate-500 whitespace-nowrap">${fmtDate(l.createdAt)}</td>
-                                    <td class="px-4 py-2.5 font-semibold">${esc(l.userName)}</td>
-                                    <td class="px-4 py-2.5"><span class="px-2 py-0.5 rounded bg-slate-100 font-mono">${esc(l.activity)}</span></td>
+                                    <td class="px-4 py-2.5 text-slate-400 whitespace-nowrap">${fmtDate(l.createdAt)}</td>
+                                    <td class="px-4 py-2.5 font-semibold text-navy-900">${esc(l.userName)}</td>
+                                    <td class="px-4 py-2.5"><span class="px-2 py-0.5 rounded bg-slate-100 font-mono text-[11px]">${esc(l.activity)}</span></td>
                                     <td class="px-4 py-2.5 text-slate-600">${esc(l.details)}</td>
                                 </tr>
                             `).join('') || '<tr><td colspan="4" class="text-center py-6 text-slate-400">Belum ada aktivitas tercatat.</td></tr>'}
@@ -1147,15 +1420,23 @@
         `;
 
         if (window.Chart) {
-            const ctx1 = document.getElementById('chart-students-class');
+            if (UIState.charts.classStudents) UIState.charts.classStudents.destroy();
+            if (UIState.charts.sessionStatus) UIState.charts.sessionStatus.destroy();
+
+            const ctx1 = document.getElementById('chart-class-students');
             if (ctx1) {
                 const labels = DB.classes.length ? DB.classes.map(c => c.className) : ['Belum ada kelas'];
-                const counts = DB.classes.length ? DB.classes.map(c => DB.students.filter(s => String(s.classId) === String(c.id)).length) : [0];
-                new Chart(ctx1, {
+                const values = DB.classes.length ? DB.classes.map(c => DB.students.filter(s => String(s.classId) === String(c.id)).length) : [0];
+                UIState.charts.classStudents = new Chart(ctx1, {
                     type: 'bar',
                     data: {
                         labels,
-                        datasets: [{ label: 'Jumlah Siswa', data: counts, backgroundColor: '#1d4ed8', borderRadius: 8 }]
+                        datasets: [{
+                            label: 'Jumlah Siswa',
+                            data: values,
+                            backgroundColor: '#1d4ed8',
+                            borderRadius: 8
+                        }]
                     },
                     options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
                 });
@@ -1165,17 +1446,84 @@
             if (ctx2) {
                 const inProg = DB.sessions.filter(s => s.status === 'in_progress').length;
                 const done = DB.sessions.filter(s => s.status === 'submitted' || s.status === 'expired').length;
-                new Chart(ctx2, {
+                UIState.charts.sessionStatus = new Chart(ctx2, {
                     type: 'doughnut',
                     data: {
-                        labels: ['Sedang Mengerjakan', 'Selesai'],
-                        datasets: [{ data: [inProg, done], backgroundColor: ['#f59e0b', '#10b981'] }]
+                        labels: ['Sedang Ujian', 'Selesai'],
+                        datasets: [{
+                            data: [inProg, done],
+                            backgroundColor: ['#f59e0b', '#10b981']
+                        }]
                     },
                     options: { responsive: true, maintainAspectRatio: false }
                 });
             }
         }
     }
+
+    window.seedStarterTemplateData = async function() {
+        let added = 0;
+        if (DB.classes.length === 0) {
+            DB.classes.push({ id: 1, className: '7A', gradeLevel: 'VII', academicYear: DB.settings.academicYear, isActive: true });
+            added++;
+        }
+        if (DB.subjects.length === 0) {
+            DB.subjects.push({ id: 1, subjectCode: 'MTK', subjectName: 'Matematika', isActive: true });
+            added++;
+        }
+        const firstClass = DB.classes[0];
+        const firstSub = DB.subjects[0];
+        if (DB.students.length === 0 && firstClass) {
+            const { hash, salt } = await hashPassword('2026001');
+            const uid = nextId(DB.users);
+            DB.users.push({
+                id: uid,
+                username: '2026001',
+                fullName: 'Siswa Contoh 7A',
+                role: 'student',
+                passwordHash: hash,
+                passwordSalt: salt,
+                isActive: true,
+                createdAt: new Date().toISOString()
+            });
+            DB.students.push({
+                id: nextId(DB.students),
+                userId: uid,
+                nis: '2026001',
+                nisn: '0091234567',
+                fullName: 'Siswa Contoh 7A',
+                classId: firstClass.id,
+                gender: 'L',
+                cardPassword: '2026001',
+                isActive: true,
+                createdAt: new Date().toISOString()
+            });
+            added++;
+        }
+        if (DB.questions.length === 0 && firstSub) {
+            DB.questions.push({
+                id: nextId(DB.questions),
+                subjectId: firstSub.id,
+                classLevel: firstClass ? firstClass.gradeLevel : 'VII',
+                weight: 1,
+                text: 'Hasil dari 25 + 15 × 2 adalah ...',
+                image: '',
+                options: { A: '80', B: '55', C: '65', D: '45' },
+                correctKey: 'B',
+                isActive: true,
+                createdAt: new Date().toISOString()
+            });
+            added++;
+        }
+        if (added > 0) {
+            addAudit('STARTER_TEMPLATE_ADDED', 'System', 'Mengisi template data awal siap pakai');
+            await saveDB(DB);
+            showToast('Template data awal berhasil ditambahkan! Silakan lanjut ke Bank Soal atau Manajemen Ujian.', 'success');
+            renderApp();
+        } else {
+            showToast('Data dasar sudah tersedia.', 'info');
+        }
+    };
 
     // ============================================================================
     // 8. MANAJEMEN SISWA, EXCEL IMPORT/EXPORT & KARTU PESERTA UJIAN
@@ -1610,7 +1958,8 @@
         if (!file) return;
         const reader = new FileReader();
         reader.onload = function(evt) {
-            const wb = XLSX.read(evt.target.result, { type: 'binary' });
+            const data = new Uint8Array(evt.target.result);
+            const wb = XLSX.read(data, { type: 'array' });
             const sheet = wb.Sheets[wb.SheetNames[0]];
             const rows = XLSX.utils.sheet_to_json(sheet, { defval: '' });
             const validRows = [];
@@ -1661,7 +2010,7 @@
                 </div>
             `;
         };
-        reader.readAsBinaryString(file);
+        reader.readAsArrayBuffer(file);
     };
 
     window.commitStudentImport = async function() {
@@ -2166,7 +2515,8 @@
         if (!file) return;
         const reader = new FileReader();
         reader.onload = function(evt) {
-            const wb = XLSX.read(evt.target.result, { type: 'binary' });
+            const data = new Uint8Array(evt.target.result);
+            const wb = XLSX.read(data, { type: 'array' });
             const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '' });
             const validRows = [];
             const errors = [];
@@ -2221,7 +2571,7 @@
                 </div>
             `;
         };
-        reader.readAsBinaryString(file);
+        reader.readAsArrayBuffer(file);
     };
 
     window.commitQuestionImport = function() {
@@ -2307,8 +2657,8 @@
                     <input id="stf-user" required class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm">
                 </div>
                 <div>
-                    <label class="block text-xs font-semibold text-slate-600 mb-1">Password (Min. 6 Karakter) *</label>
-                    <input id="stf-pass" type="password" required minlength="6" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm">
+                    <label class="block text-xs font-semibold text-slate-600 mb-1">Password (Min. 4 Karakter) *</label>
+                    <input id="stf-pass" type="password" required minlength="4" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm">
                 </div>
                 <div class="flex justify-end gap-2 pt-3 border-t">
                     <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border text-xs font-semibold">Batal</button>
@@ -2676,7 +3026,9 @@
         const startDatetime = document.getElementById('ex-start').value;
         const endDatetime = document.getElementById('ex-end').value;
 
-        if (startDatetime && endDatetime && new Date(endDatetime).getTime() <= new Date(startDatetime).getTime()) {
+        const startObj = parseLocalDatetime(startDatetime);
+        const endObj = parseLocalDatetime(endDatetime);
+        if (startObj && endObj && endObj.getTime() <= startObj.getTime()) {
             showToast('Waktu selesai ujian harus lebih akhir daripada waktu mulai.', 'danger');
             return;
         }
@@ -2844,8 +3196,10 @@
                                 const effectiveQuestionsCount = (ex.questionIds && ex.questionIds.length)
                                     ? ex.questionIds.length
                                     : DB.questions.filter(q => String(q.subjectId) === String(ex.subjectId) && q.isActive).length;
-                                const startMs = ex.startDatetime ? new Date(ex.startDatetime).getTime() : null;
-                                const endMs = ex.endDatetime ? new Date(ex.endDatetime).getTime() : null;
+                                const startObj = parseLocalDatetime(ex.startDatetime);
+                                const endObj = parseLocalDatetime(ex.endDatetime);
+                                const startMs = startObj ? startObj.getTime() : null;
+                                const endMs = endObj ? endObj.getTime() : null;
                                 const isNotYetStarted = Boolean(startMs && !isNaN(startMs) && now < startMs);
                                 const isExpiredWindow = Boolean(endMs && !isNaN(endMs) && now > endMs);
 
@@ -2945,11 +3299,13 @@
         e.preventDefault();
         const ex = DB.exams.find(x => x.id === examId);
         const now = Date.now();
-        if (ex.startDatetime && now < new Date(ex.startDatetime).getTime()) {
+        const startObj = parseLocalDatetime(ex.startDatetime);
+        const endObj = parseLocalDatetime(ex.endDatetime);
+        if (startObj && now < startObj.getTime()) {
             showToast('Ujian belum memasuki jadwal mulai.', 'warning');
             return;
         }
-        if (ex.endDatetime && now > new Date(ex.endDatetime).getTime()) {
+        if (endObj && now > endObj.getTime()) {
             showToast('Periode ujian telah berakhir.', 'danger');
             return;
         }
@@ -3045,7 +3401,7 @@
                         </div>
                         <div class="flex items-center gap-3">
                             <span class="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/10 text-emerald-300 text-xs font-medium">
-                                <i class="fa-solid fa-cloud-check"></i> Autosave Aktif
+                                <i class="fa-solid fa-cloud-check"></i> ${UIState.lastAutosaveText || 'Autosave Aktif'}
                             </span>
                             <div id="exam-timer-box" class="px-3.5 py-1.5 rounded-xl bg-brand-blue border border-brand-cyan/40 font-mono font-extrabold text-base tracking-wider">--:--:--</div>
                             <button onclick="openHelpRequestModal(${sess.id})" class="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold">
@@ -3154,6 +3510,7 @@
         if (!sess || sess.status !== 'in_progress') return;
         sess.answers[String(qId)] = origKey;
         sess.lastActivityAt = new Date().toISOString();
+        UIState.lastAutosaveText = `Tersimpan ${new Date().toLocaleTimeString('id-ID')}`;
         saveDB(DB);
         renderApp();
     };
@@ -3460,7 +3817,7 @@
                 <div class="overflow-x-auto">
                     <table class="w-full text-left text-xs sm:text-sm">
                         <thead class="bg-slate-50 text-slate-500 text-xs uppercase border-b">
-                            <tr><th class="px-4 py-3">NIS</th><th class="px-4 py-3">Nama Siswa</th><th class="px-4 py-3">Kelas</th><th class="px-4 py-3">Ujian</th><th class="px-4 py-3 text-center">B / S / K</th><th class="px-4 py-3 text-center">Nilai</th><th class="px-4 py-3 text-center">Status</th></tr>
+                            <tr><th class="px-4 py-3">NIS</th><th class="px-4 py-3">Nama Siswa</th><th class="px-4 py-3">Kelas</th><th class="px-4 py-3">Ujian</th><th class="px-4 py-3 text-center">B / S / K</th><th class="px-4 py-3 text-center">Nilai</th><th class="px-4 py-3 text-center">Status</th><th class="px-4 py-3 text-right">Detail</th></tr>
                         </thead>
                         <tbody class="divide-y divide-slate-100">
                             ${finished.map(s => {
@@ -3477,8 +3834,11 @@
                                     <td class="px-4 py-3 text-center font-mono text-xs">${s.correctCount} / ${s.wrongCount} / ${s.unansweredCount}</td>
                                     <td class="px-4 py-3 text-center font-extrabold text-base text-navy-900">${s.score}</td>
                                     <td class="px-4 py-3 text-center"><span class="px-2.5 py-0.5 rounded-full text-xs font-bold ${passed ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}">${passed ? 'LULUS' : 'BELUM LULUS'}</span></td>
+                                    <td class="px-4 py-3 text-right">
+                                        <button onclick="openSessionAnswerDetail(${s.id})" class="px-2.5 py-1 rounded-lg bg-blue-50 text-brand-blue hover:bg-blue-100 text-xs font-semibold">Rincian</button>
+                                    </td>
                                 </tr>`;
-                            }).join('') || `<tr><td colspan="7" class="text-center py-8 text-slate-400">Belum ada hasil ujian selesai.</td></tr>`}
+                            }).join('') || `<tr><td colspan="8" class="text-center py-8 text-slate-400">Belum ada hasil ujian selesai.</td></tr>`}
                         </tbody>
                     </table>
                 </div>
@@ -3486,48 +3846,128 @@
         `;
     }
 
+    window.openSessionAnswerDetail = function(sessId) {
+        const sess = DB.sessions.find(s => s.id === sessId);
+        if (!sess) return;
+        const st = DB.students.find(x => x.id === sess.studentId);
+        const ex = DB.exams.find(e => e.id === sess.examId);
+        openModal(`Rincian Jawaban: ${st ? st.fullName : 'Siswa'}`, `
+            <div class="space-y-3 text-xs">
+                <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap justify-between gap-2">
+                    <span>Ujian: <strong>${ex ? esc(ex.examName) : '-'}</strong></span>
+                    <span>Nilai Akhir: <strong class="text-navy-900 text-sm">${sess.score}</strong> (Benar: ${sess.correctCount}, Salah: ${sess.wrongCount}, Kosong: ${sess.unansweredCount})</span>
+                </div>
+                <div class="space-y-2 max-h-96 overflow-y-auto">
+                    ${sess.questionOrder.map((qid, idx) => {
+                        const q = DB.questions.find(x => x.id === qid);
+                        if (!q) return '';
+                        const ans = sess.answers[String(qid)] || '-';
+                        const isOk = ans === q.correctKey;
+                        return `
+                        <div class="p-3 rounded-xl border ${ans === '-' ? 'border-slate-200 bg-slate-50' : (isOk ? 'border-emerald-200 bg-emerald-50/50' : 'border-rose-200 bg-rose-50/50')}">
+                            <div class="flex justify-between font-bold mb-1">
+                                <span>Soal #${idx + 1}</span>
+                                <span class="${ans === '-' ? 'text-slate-500' : (isOk ? 'text-emerald-700' : 'text-rose-700')}">
+                                    Jawaban: ${esc(ans)} | Kunci: ${esc(q.correctKey)} (${ans === '-' ? 'Kosong' : (isOk ? 'Benar' : 'Salah')})
+                                </span>
+                            </div>
+                            <div class="text-slate-700">${esc(q.text)}</div>
+                        </div>`;
+                    }).join('')}
+                </div>
+            </div>
+        `, 'max-w-2xl');
+    };
+
     window.exportResultsExcel = function() {
         const exFilter = UIState.filters.resultExam;
         const finished = DB.sessions.filter(s => (s.status === 'submitted' || s.status === 'expired') && (!exFilter || String(s.examId) === String(exFilter)));
-        if (!finished.length) { showToast('Tidak ada data nilai untuk diexport.', 'warning'); return; }
-        const rows = [
-            [DB.settings.schoolName],
-            ['REKAP HASIL UJIAN CBT - TAHUN AJARAN ' + DB.settings.academicYear],
-            ['Tanggal Export: ' + fmtDate(new Date().toISOString())],
+        if (!finished.length) {
+            showToast('Belum ada hasil ujian selesai untuk diexport.', 'warning');
+            return;
+        }
+
+        const wb = XLSX.utils.book_new();
+        const rowsMain = [
+            [DB.settings.schoolName.toUpperCase()],
+            ['REKAPITULASI HASIL UJIAN CBT'],
+            [`Tanggal Cetak: ${new Date().toLocaleString('id-ID')}`],
             [],
             ['No', 'NIS', 'NISN', 'Nama Siswa', 'Kelas', 'Ujian', 'Benar', 'Salah', 'Kosong', 'Nilai', 'Status']
         ];
+
         finished.forEach((s, idx) => {
             const st = DB.students.find(x => x.id === s.studentId);
             const cls = st ? DB.classes.find(c => c.id === st.classId) : null;
             const ex = DB.exams.find(e => e.id === s.examId);
             const passed = (s.score || 0) >= (ex ? ex.passingGrade : 75);
-            rows.push([idx + 1, st ? st.nis : '-', st ? (st.nisn || '-') : '-', st ? st.fullName : '-', cls ? cls.className : '-', ex ? ex.examName : '-', s.correctCount, s.wrongCount, s.unansweredCount, s.score, passed ? 'LULUS' : 'BELUM LULUS']);
+            rowsMain.push([
+                idx + 1,
+                st ? st.nis : '-',
+                st ? (st.nisn || '-') : '-',
+                st ? st.fullName : '-',
+                cls ? cls.className : '-',
+                ex ? ex.examName : '-',
+                s.correctCount,
+                s.wrongCount,
+                s.unansweredCount,
+                s.score,
+                passed ? 'LULUS' : 'BELUM LULUS'
+            ]);
         });
-        const wb = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), 'Rekap_Nilai');
-        XLSX.writeFile(wb, `Rekap_Nilai_SMPN38_${new Date().toISOString().slice(0,10)}.xlsx`);
-        addAudit('EXPORT_RESULTS', 'Report', `Export ${finished.length} hasil ujian ke Excel`);
-        showToast('Rekap Nilai Excel (.xlsx) berhasil diunduh.', 'success');
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rowsMain), 'Rekap_Hasil_Siswa');
+
+        const rowsStats = [
+            ['REKAP STATISTIK PER UJIAN'],
+            [],
+            ['Nama Ujian', 'Jumlah Peserta', 'Rata-rata Nilai', 'Nilai Tertinggi', 'Nilai Terendah', 'Lulus KKM']
+        ];
+        DB.exams.forEach(ex => {
+            const exSessions = finished.filter(s => s.examId === ex.id);
+            if (!exSessions.length) return;
+            const scores = exSessions.map(s => Number(s.score) || 0);
+            const avg = Math.round((scores.reduce((a, b) => a + b, 0) / scores.length) * 100) / 100;
+            const passCnt = scores.filter(sc => sc >= ex.passingGrade).length;
+            rowsStats.push([ex.examName, exSessions.length, avg, Math.max(...scores), Math.min(...scores), passCnt]);
+        });
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rowsStats), 'Statistik_Ujian');
+
+        XLSX.writeFile(wb, `Rekap_Nilai_CBT_SMPN38_${new Date().toISOString().slice(0,10)}.xlsx`);
+        addAudit('EXPORT_RESULTS', 'ExamSession', `Export ${finished.length} hasil ujian ke Excel`);
+        showToast('File rekap nilai Excel (.xlsx) berhasil diunduh.', 'success');
     };
 
     function renderAuditModule(container) {
+        const q = (UIState.filters.auditSearch || '').toLowerCase();
+        const logs = DB.auditLogs.filter(l =>
+            !q ||
+            (l.userName || '').toLowerCase().includes(q) ||
+            (l.activity || '').toLowerCase().includes(q) ||
+            (l.details || '').toLowerCase().includes(q)
+        );
+
         container.innerHTML = `
+            <div class="bg-white rounded-2xl p-4 border border-slate-200 mb-5 flex flex-wrap justify-between items-center gap-3">
+                <input value="${esc(UIState.filters.auditSearch || '')}" oninput="UIState.filters.auditSearch=this.value; renderAuditModule(document.getElementById('admin-content'))"
+                    placeholder="Cari pengguna, aktivitas, atau detail..." class="px-3.5 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm w-72">
+                <span class="text-xs text-slate-500">Total tercatat: <strong>${logs.length}</strong> aktivitas</span>
+            </div>
             <div class="bg-white rounded-2xl border border-slate-200 overflow-hidden">
                 <div class="overflow-x-auto">
                     <table class="w-full text-left text-xs">
                         <thead class="bg-slate-50 text-slate-500 uppercase border-b">
-                            <tr><th class="px-4 py-3">Waktu</th><th class="px-4 py-3">Pengguna</th><th class="px-4 py-3">Aktivitas</th><th class="px-4 py-3">Detail</th></tr>
+                            <tr><th class="px-4 py-3">Waktu</th><th class="px-4 py-3">Pengguna</th><th class="px-4 py-3">Aktivitas</th><th class="px-4 py-3">Entitas</th><th class="px-4 py-3">Detail</th></tr>
                         </thead>
                         <tbody class="divide-y divide-slate-100">
-                            ${DB.auditLogs.map(l => `
-                                <tr>
-                                    <td class="px-4 py-2.5 text-slate-500 whitespace-nowrap">${fmtDate(l.createdAt)}</td>
-                                    <td class="px-4 py-2.5 font-semibold">${esc(l.userName)}</td>
-                                    <td class="px-4 py-2.5"><span class="px-2 py-0.5 rounded bg-slate-100 font-mono">${esc(l.activity)}</span></td>
-                                    <td class="px-4 py-2.5 text-slate-600">${esc(l.details)}</td>
+                            ${logs.map(l => `
+                                <tr class="hover:bg-slate-50">
+                                    <td class="px-4 py-2.5 text-slate-400 whitespace-nowrap">${fmtDate(l.createdAt)}</td>
+                                    <td class="px-4 py-2.5 font-bold text-navy-900">${esc(l.userName)}</td>
+                                    <td class="px-4 py-2.5"><span class="px-2 py-0.5 rounded bg-blue-50 text-brand-blue font-mono font-semibold">${esc(l.activity)}</span></td>
+                                    <td class="px-4 py-2.5 text-slate-500">${esc(l.entityType || '-')}</td>
+                                    <td class="px-4 py-2.5 text-slate-700">${esc(l.details || '-')}</td>
                                 </tr>
-                            `).join('')}
+                            `).join('') || '<tr><td colspan="5" class="text-center py-8 text-slate-400">Belum ada catatan audit log.</td></tr>'}
                         </tbody>
                     </table>
                 </div>
@@ -3537,136 +3977,176 @@
 
     function renderBackupModule(container) {
         container.innerHTML = `
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
                 <div class="bg-white rounded-2xl p-6 border border-slate-200 space-y-3">
-                    <h3 class="font-bold text-navy-900"><i class="fa-solid fa-download text-brand-blue mr-2"></i>Backup Database Permanen</h3>
-                    <p class="text-xs text-slate-500">Simpan salinan cadangan seluruh data sekolah ke file <code>.json</code> terverifikasi agar aman saat perpindahan komputer atau pemeliharaan.</p>
-                    <button onclick="performManualBackup()" class="px-4 py-2.5 rounded-xl bg-navy-900 hover:bg-brand-blue text-white text-xs font-semibold">
-                        <i class="fa-solid fa-hard-drive mr-1.5"></i>Buat & Unduh File Backup
+                    <div class="w-11 h-11 rounded-2xl bg-blue-50 text-brand-blue flex items-center justify-center text-lg">
+                        <i class="fa-solid fa-download"></i>
+                    </div>
+                    <h3 class="font-extrabold text-base text-navy-900">Backup Database Permanen (.json)</h3>
+                    <p class="text-xs text-slate-500 leading-relaxed">Unduh salinan lengkap seluruh database (akun admin, guru, siswa, kelas, bank soal, jadwal ujian, hasil nilai, dan audit log) ke file arsip sekolah.</p>
+                    <button type="button" onclick="createManualBackup()" class="px-4 py-2.5 rounded-xl bg-navy-900 hover:bg-brand-blue text-white text-xs font-bold">
+                        <i class="fa-solid fa-file-arrow-down mr-1.5"></i>Buat & Unduh File Backup Sekarang
                     </button>
                 </div>
+
                 <div class="bg-white rounded-2xl p-6 border border-slate-200 space-y-3">
-                    <h3 class="font-bold text-navy-900"><i class="fa-solid fa-upload text-emerald-600 mr-2"></i>Restore Database</h3>
-                    <p class="text-xs text-slate-500">Pulihkan seluruh database dari file backup sebelumnya. Sistem akan memvalidasi integritas struktur sebelum menimpa data.</p>
-                    <input type="file" accept=".json" onchange="handleRestoreFile(event)" class="block w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-3 file:rounded-xl file:border-0 file:bg-emerald-50 file:text-emerald-700 file:font-semibold">
+                    <div class="w-11 h-11 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center text-lg">
+                        <i class="fa-solid fa-upload"></i>
+                    </div>
+                    <h3 class="font-extrabold text-base text-navy-900">Restore Database dari File Backup</h3>
+                    <p class="text-xs text-slate-500 leading-relaxed">Pulihkan data dari file backup <code>.json</code>. Sistem akan otomatis membuat titik cadangan sebelum proses restore dijalankan.</p>
+                    <label class="inline-flex items-center px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold cursor-pointer">
+                        <i class="fa-solid fa-folder-open mr-1.5"></i>Pilih File Backup (.json)
+                        <input type="file" accept=".json" onchange="restoreBackupFromFile(event)" class="hidden">
+                    </label>
                 </div>
             </div>
+
             <div class="bg-white rounded-2xl border border-slate-200 overflow-hidden">
-                <div class="px-5 py-3.5 border-b font-bold text-sm text-navy-900">Riwayat Backup</div>
-                <table class="w-full text-left text-xs">
-                    <thead class="bg-slate-50 text-slate-500 uppercase"><tr><th class="px-4 py-3">Waktu</th><th class="px-4 py-3">Nama File</th><th class="px-4 py-3">Status</th></tr></thead>
-                    <tbody class="divide-y divide-slate-100">
-                        ${DB.backups.map(b => `<tr><td class="px-4 py-2.5 text-slate-500">${fmtDate(b.createdAt)}</td><td class="px-4 py-2.5 font-mono">${esc(b.backupName)}</td><td class="px-4 py-2.5 text-emerald-600 font-bold">TERVERIFIKASI</td></tr>`).join('') || '<tr><td colspan="3" class="text-center py-6 text-slate-400">Belum ada riwayat backup.</td></tr>'}
-                    </tbody>
-                </table>
+                <div class="px-5 py-3.5 border-b border-slate-100 font-bold text-sm text-navy-900">Riwayat Backup Tercatat</div>
+                <div class="overflow-x-auto">
+                    <table class="w-full text-left text-xs">
+                        <thead class="bg-slate-50 text-slate-500 uppercase">
+                            <tr><th class="px-4 py-3">Waktu</th><th class="px-4 py-3">Nama File</th><th class="px-4 py-3">Jenis</th><th class="px-4 py-3">Status</th></tr>
+                        </thead>
+                        <tbody class="divide-y divide-slate-100">
+                            ${DB.backups.map(b => `
+                                <tr>
+                                    <td class="px-4 py-2.5 text-slate-400">${fmtDate(b.createdAt)}</td>
+                                    <td class="px-4 py-2.5 font-mono font-semibold text-navy-900">${esc(b.name)}</td>
+                                    <td class="px-4 py-2.5">${esc(b.type)}</td>
+                                    <td class="px-4 py-2.5"><span class="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 font-bold">Berhasil</span></td>
+                                </tr>
+                            `).join('') || '<tr><td colspan="4" class="text-center py-6 text-slate-400">Belum ada riwayat backup manual.</td></tr>'}
+                        </tbody>
+                    </table>
+                </div>
             </div>
         `;
     }
 
-    window.performManualBackup = function() {
-        const name = `backup_cbt_smpn38_${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
-        DB.backups.unshift({ id: nextId(DB.backups), backupName: name, createdAt: new Date().toISOString(), status: 'success' });
-        addAudit('DATABASE_BACKUP', 'Backup', `Backup permanen dibuat: ${name}`);
+    window.createManualBackup = function() {
+        const fileName = `Backup_CBT_SMPN38_${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.json`;
+        DB.backups.unshift({
+            id: nextId(DB.backups),
+            name: fileName,
+            type: 'Manual Backup',
+            createdAt: new Date().toISOString()
+        });
+        addAudit('BACKUP_CREATED', 'Backup', `Membuat backup database: ${fileName}`);
         saveDB(DB);
-        const blob = new Blob([JSON.stringify(DB, null, 2)], { type: 'application/json' });
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = name;
-        a.click();
-        showToast('File backup berhasil dibuat dan diunduh.', 'success');
+        downloadBackupJson(DB, fileName);
+        showToast(`File backup '${fileName}' berhasil diunduh.`, 'success');
         renderApp();
     };
 
-    window.handleRestoreFile = function(e) {
+    function downloadBackupJson(payloadObj, fileName) {
+        const blob = new Blob([JSON.stringify(payloadObj, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+    }
+
+    window.restoreBackupFromFile = function(e) {
         const file = e.target.files[0];
         if (!file) return;
         const reader = new FileReader();
         reader.onload = function(evt) {
             try {
                 const parsed = JSON.parse(evt.target.result);
-                if (!parsed.users || !parsed.students || !parsed.questions || !parsed.settings) {
-                    showToast('Struktur file backup tidak valid!', 'danger');
+                if (!parsed || !Array.isArray(parsed.users) || !parsed.settings) {
+                    showToast('Format file backup JSON tidak valid!', 'danger');
                     return;
                 }
-                confirmAction('Konfirmasi Restore Database', 'Yakin menimpa database saat ini dengan file backup tersebut?', () => {
-                    DB = parsed;
-                    DB.initialized = true;
-                    addAudit('DATABASE_RESTORE', 'Backup', `Database dipulihkan dari file ${file.name}`);
-                    saveDB(DB);
-                    setCurrentUser(null);
-                    showToast('Database berhasil dipulihkan. Silakan login kembali.', 'success');
-                    renderApp();
-                }, 'Ya, Restore', true);
+                confirmAction(
+                    'Konfirmasi Restore Database',
+                    `Yakin menimpa database saat ini dengan file <strong>${esc(file.name)}</strong>?<br><br>Sistem akan mengunduh cadangan darurat database lama terlebih dahulu secara otomatis.`,
+                    async () => {
+                        downloadBackupJson(DB, `PreRestore_CBT_SMPN38_${Date.now()}.json`);
+                        parsed.initialized = true;
+                        await saveDB(parsed);
+                        addAudit('DATABASE_RESTORED', 'Backup', `Restore database dari file ${file.name}`);
+                        await saveDB(DB);
+                        showToast('Database berhasil dipulihkan secara permanen!', 'success');
+                        renderApp();
+                    },
+                    'Ya, Restore Sekarang',
+                    true
+                );
             } catch {
-                showToast('Gagal membaca file JSON backup.', 'danger');
+                showToast('Gagal membaca file JSON.', 'danger');
             }
         };
         reader.readAsText(file);
     };
 
     function renderSettingsModule(container) {
-        const s = DB.settings;
         container.innerHTML = `
             <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
                 <form onsubmit="saveSchoolSettings(event)" class="lg:col-span-2 bg-white rounded-2xl p-6 border border-slate-200 space-y-4">
-                    <div class="flex items-center gap-4 pb-4 border-b">
-                        ${getLogoHtml('w-16 h-16')}
+                    <h3 class="font-extrabold text-base text-navy-900 border-b pb-3">Identitas Sekolah & Default Ujian</h3>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
-                            <label class="block text-xs font-bold text-navy-900 mb-1">Logo Sekolah</label>
-                            <input type="file" accept="image/*" onchange="handleLogoUpload(event)" class="text-xs text-slate-500">
+                            <label class="block text-xs font-semibold text-slate-600 mb-1">Nama Aplikasi *</label>
+                            <input id="set-appname" required value="${esc(DB.settings.appName)}" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 mb-1">Nama Sekolah *</label>
+                            <input id="set-school" required value="${esc(DB.settings.schoolName)}" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm">
                         </div>
                     </div>
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
-                            <label class="block text-xs font-semibold text-slate-600 mb-1">Nama Aplikasi</label>
-                            <input id="set-app" required value="${esc(s.appName)}" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm">
+                            <label class="block text-xs font-semibold text-slate-600 mb-1">Alamat Sekolah</label>
+                            <input id="set-addr" value="${esc(DB.settings.schoolAddress || '')}" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm">
                         </div>
                         <div>
-                            <label class="block text-xs font-semibold text-slate-600 mb-1">Nama Sekolah</label>
-                            <input id="set-school" required value="${esc(s.schoolName)}" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm">
-                        </div>
-                        <div>
-                            <label class="block text-xs font-semibold text-slate-600 mb-1">Tahun Ajaran</label>
-                            <input id="set-year" required value="${esc(s.academicYear)}" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm">
-                        </div>
-                        <div>
-                            <label class="block text-xs font-semibold text-slate-600 mb-1">KKM Default</label>
-                            <input id="set-kkm" type="number" value="${s.defaultKkm}" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm">
-                        </div>
-                        <div>
-                            <label class="block text-xs font-semibold text-slate-600 mb-1">Durasi Default (Menit)</label>
-                            <input id="set-dur" type="number" value="${s.defaultDuration}" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm">
-                        </div>
-                        <div>
-                            <label class="block text-xs font-semibold text-slate-600 mb-1">Jumlah Soal Default</label>
-                            <input id="set-qty" type="number" value="${s.defaultQuestionCount}" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm">
+                            <label class="block text-xs font-semibold text-slate-600 mb-1">Tahun Ajaran Aktif *</label>
+                            <input id="set-year" required value="${esc(DB.settings.academicYear)}" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm">
                         </div>
                     </div>
-                    <div class="pt-3 border-t flex justify-end">
-                        <button type="submit" class="px-5 py-2.5 rounded-xl bg-navy-900 hover:bg-brand-blue text-white text-sm font-semibold">Simpan Pengaturan</button>
+                    <div class="grid grid-cols-3 gap-3 pt-2 border-t border-slate-100">
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 mb-1">Default Durasi (Menit)</label>
+                            <input id="set-dur" type="number" min="5" value="${DB.settings.defaultDuration || 90}" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 mb-1">Default Jumlah Soal</label>
+                            <input id="set-qty" type="number" min="1" value="${DB.settings.defaultQuestionCount || 50}" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 mb-1">Default KKM</label>
+                            <input id="set-kkm" type="number" min="0" max="100" value="${DB.settings.defaultKkm || 75}" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm">
+                        </div>
+                    </div>
+                    <div class="pt-3 flex justify-end">
+                        <button type="submit" class="px-5 py-2.5 rounded-xl bg-navy-900 hover:bg-brand-blue text-white text-xs font-bold">
+                            <i class="fa-solid fa-floppy-disk mr-1.5"></i>Simpan Pengaturan Permanen
+                        </button>
                     </div>
                 </form>
 
                 <div class="space-y-4">
-                    <div class="bg-white rounded-2xl p-6 border border-slate-200 space-y-3 h-fit">
-                        <h4 class="font-bold text-sm text-navy-900"><i class="fa-solid fa-server text-brand-blue mr-2"></i>Status Penyimpanan & Server</h4>
-                        <div class="text-xs space-y-2 text-slate-600">
-                            <div class="flex justify-between py-1.5 border-b"><span>Engine Database</span><strong class="text-navy-900">IndexedDB + LocalStorage + Sync</strong></div>
-                            <div class="flex justify-between py-1.5 border-b"><span>Proteksi Eviction</span><strong class="${isPersistentStorageGranted ? 'text-emerald-600' : 'text-amber-600'}">${isPersistentStorageGranted ? 'Aktif (Persistent)' : 'Standar Browser'}</strong></div>
-                            <div class="flex justify-between py-1.5 border-b"><span>Hashing Password</span><strong class="text-emerald-600">SHA-256 + Salt</strong></div>
-                            <p class="text-[11px] text-slate-500 pt-2 leading-relaxed">
-                                Seluruh input soal dan jadwal ujian tersimpan otomatis dan langsung tersinkron ke portal siswa.
-                            </p>
-                        </div>
+                    <div class="bg-white rounded-2xl p-6 border border-slate-200 space-y-3 text-center">
+                        <h4 class="font-bold text-sm text-navy-900">Logo Sekolah</h4>
+                        <div class="flex justify-center">${getLogoHtml('w-20 h-20')}</div>
+                        <label class="inline-block px-3.5 py-2 rounded-xl bg-blue-50 text-brand-blue hover:bg-blue-100 text-xs font-bold cursor-pointer">
+                            <i class="fa-solid fa-image mr-1"></i>Unggah Logo (PNG/JPG)
+                            <input type="file" accept="image/*" onchange="handleSchoolLogoUpload(event)" class="hidden">
+                        </label>
+                        ${DB.settings.schoolLogo ? `<div><button type="button" onclick="removeSchoolLogo()" class="text-xs text-rose-600 hover:underline">Hapus Logo</button></div>` : ''}
                     </div>
 
-                    <div class="bg-white rounded-2xl p-6 border border-slate-200 space-y-3 h-fit">
-                        <h4 class="font-bold text-sm text-navy-900"><i class="fa-brands fa-github text-navy-900 mr-2"></i>Share & Deploy via GitHub</h4>
-                        <p class="text-xs text-slate-500 leading-relaxed">
-                            Salin kode script aplikasi secara utuh atau ikuti tahapan upload repository ke GitHub & GitHub Pages.
-                        </p>
-                        <button type="button" onclick="openGithubShareModal()" class="w-full py-2.5 px-4 rounded-xl bg-navy-900 hover:bg-brand-blue text-white text-xs font-semibold">
-                            <i class="fa-solid fa-code mr-1.5"></i>Buka Panduan & Salin Script GitHub
+                    <div class="bg-white rounded-2xl p-6 border border-slate-200 space-y-3">
+                        <h4 class="font-bold text-sm text-navy-900"><i class="fa-brands fa-github text-brand-blue mr-1.5"></i>Publikasi & Share GitHub</h4>
+                        <p class="text-xs text-slate-500">Salin script HTML bersih untuk diunggah ke repository GitHub Pages sekolah.</p>
+                        <button type="button" onclick="openGithubShareModal()" class="w-full py-2.5 rounded-xl bg-navy-900 hover:bg-brand-blue text-white text-xs font-bold">
+                            Buka Panduan & Salin Script HTML
                         </button>
                     </div>
                 </div>
@@ -3674,126 +4154,103 @@
         `;
     }
 
-    window.handleLogoUpload = function(e) {
+    window.saveSchoolSettings = function(e) {
+        e.preventDefault();
+        DB.settings.appName = document.getElementById('set-appname').value.trim();
+        DB.settings.schoolName = document.getElementById('set-school').value.trim();
+        DB.settings.schoolAddress = document.getElementById('set-addr').value.trim();
+        DB.settings.academicYear = document.getElementById('set-year').value.trim();
+        DB.settings.defaultDuration = parseInt(document.getElementById('set-dur').value, 10) || 90;
+        DB.settings.defaultQuestionCount = parseInt(document.getElementById('set-qty').value, 10) || 50;
+        DB.settings.defaultKkm = parseFloat(document.getElementById('set-kkm').value) || 75;
+        addAudit('SETTINGS_UPDATED', 'SchoolSetting', 'Memperbarui pengaturan identitas & default ujian sekolah');
+        saveDB(DB);
+        showToast('Pengaturan sekolah tersimpan permanen.', 'success');
+        renderApp();
+    };
+
+    window.handleSchoolLogoUpload = function(e) {
         const file = e.target.files[0];
         if (!file) return;
         const reader = new FileReader();
         reader.onload = function(evt) {
             DB.settings.schoolLogo = evt.target.result;
             saveDB(DB);
-            showToast('Logo sekolah berhasil diperbarui.', 'success');
+            showToast('Logo sekolah diperbarui.', 'success');
             renderApp();
         };
         reader.readAsDataURL(file);
     };
 
-    window.saveSchoolSettings = function(e) {
-        e.preventDefault();
-        DB.settings.appName = document.getElementById('set-app').value.trim();
-        DB.settings.schoolName = document.getElementById('set-school').value.trim();
-        DB.settings.academicYear = document.getElementById('set-year').value.trim();
-        DB.settings.defaultKkm = parseFloat(document.getElementById('set-kkm').value) || 75;
-        DB.settings.defaultDuration = parseInt(document.getElementById('set-dur').value, 10) || 90;
-        DB.settings.defaultQuestionCount = parseInt(document.getElementById('set-qty').value, 10) || 50;
-        addAudit('SETTINGS_UPDATE', 'SchoolSetting', 'Pengaturan sekolah diperbarui');
-        saveDB(DB); showToast('Pengaturan sekolah disimpan.', 'success'); renderApp();
-    };
-
-    window.copyCleanAppSourceCode = function() {
-        try {
-            const docClone = document.documentElement.cloneNode(true);
-            const appEl = docClone.querySelector('#app');
-            if (appEl) {
-                appEl.innerHTML = `
-        <div class="min-h-screen flex items-center justify-center bg-navy-950 text-white">
-            <div class="text-center space-y-3">
-                <i class="fa-solid fa-circle-notch fa-spin text-3xl text-brand-cyan"></i>
-                <p class="text-sm font-medium text-slate-300">Memuat Database Permanen CBT SMPN 38...</p>
-            </div>
-        </div>`;
-            }
-            const printEl = docClone.querySelector('#print-area');
-            if (printEl) printEl.innerHTML = '';
-            const toastEl = docClone.querySelector('#toast-container');
-            if (toastEl) toastEl.innerHTML = '';
-            const modalEl = docClone.querySelector('#modal-root');
-            if (modalEl) {
-                modalEl.classList.add('hidden');
-                modalEl.classList.remove('flex');
-            }
-            const modalCardEl = docClone.querySelector('#modal-card');
-            if (modalCardEl) modalCardEl.innerHTML = '';
-
-            const fullHtml = '<!DOCTYPE html>\n' + docClone.outerHTML;
-            const ta = document.createElement('textarea');
-            ta.value = fullHtml;
-            ta.style.position = 'fixed';
-            ta.style.opacity = '0';
-            document.body.appendChild(ta);
-            ta.select();
-            document.execCommand('copy');
-            document.body.removeChild(ta);
-            showToast('Seluruh kode script HTML bersih berhasil disalin ke clipboard!', 'success');
-        } catch {
-            showToast('Gagal menyalin kode otomatis. Gunakan tombol Copy di editor sebelah kanan.', 'warning');
-        }
-    };
-
-    window.copyTextSnippet = function(elementId, label = 'Perintah') {
-        const el = document.getElementById(elementId);
-        if (!el) return;
-        const ta = document.createElement('textarea');
-        ta.value = el.textContent.trim();
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        document.body.removeChild(ta);
-        showToast(`${label} berhasil disalin!`, 'success');
+    window.removeSchoolLogo = function() {
+        DB.settings.schoolLogo = '';
+        saveDB(DB);
+        showToast('Logo sekolah dihapus.', 'info');
+        renderApp();
     };
 
     window.openGithubShareModal = function() {
-        const gitCommands = `git init
-git add index.html README.md
-git commit -m "Release CBT SMP Negeri 38 Bandar Lampung V1.0"
-git branch -M main
-git remote add origin https://github.com/USERNAME_ANDA/cbt-smpn38-bandarlampung.git
-git push -u origin main`;
-
-        openModal('Panduan & Salin Script untuk Tahapan GitHub', `
-            <div class="space-y-4 text-xs text-slate-700">
-                <div class="p-3.5 rounded-xl bg-blue-50 border border-blue-200 flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                        <div class="font-bold text-navy-900">1. Salin Kode Script Utama (index.html)</div>
-                        <div class="text-slate-600 mt-0.5">Simpan hasil salinan ke dalam file bernama <code>index.html</code> pada folder proyek Anda.</div>
-                    </div>
-                    <button type="button" onclick="copyCleanAppSourceCode()" class="px-3.5 py-2 rounded-xl bg-navy-900 hover:bg-brand-blue text-white font-bold text-xs">
+        openModal('Upload & Share Online via GitHub Pages', `
+            <div class="space-y-4 text-xs text-slate-700 leading-relaxed">
+                <div class="p-3.5 rounded-xl bg-blue-50 border border-blue-200 text-navy-900 space-y-2">
+                    <div class="font-bold text-sm"><i class="fa-brands fa-github mr-1.5"></i>Langkah Cepat Onlinekan Aplikasi di GitHub</div>
+                    <ol class="list-decimal pl-4 space-y-1">
+                        <li>Klik tombol <strong>Salin Script HTML</strong> atau <strong>Unduh index.html</strong> di bawah ini.</li>
+                        <li>Buat repository baru di <a href="https://github.com" target="_blank" class="text-brand-blue font-bold underline">github.com</a> (misal: <code>cbt-smpn38-bandarlampung</code>).</li>
+                        <li>Upload file <strong><code>index.html</code></strong> ke repository tersebut.</li>
+                        <li>Buka menu <strong>Settings &rarr; Pages &rarr; Source: Deploy from a branch &rarr; Branch: main / (root) &rarr; Save</strong>.</li>
+                        <li>Bagikan link <code>https://USERNAME.github.io/cbt-smpn38-bandarlampung/</code> ke Guru & Siswa!</li>
+                    </ol>
+                </div>
+                <div class="flex flex-wrap justify-end gap-2 pt-2">
+                    <button type="button" onclick="copyCleanAppScript(true)" class="px-4 py-2 rounded-xl border border-slate-300 hover:bg-slate-50 font-bold text-xs">
+                        <i class="fa-solid fa-download mr-1.5"></i>Unduh index.html
+                    </button>
+                    <button type="button" onclick="copyCleanAppScript(false)" class="px-4 py-2 rounded-xl bg-navy-900 hover:bg-brand-blue text-white font-bold text-xs">
                         <i class="fa-solid fa-copy mr-1.5"></i>Salin Script HTML
                     </button>
                 </div>
-
-                <div class="space-y-2">
-                    <div class="flex items-center justify-between">
-                        <span class="font-bold text-navy-900">2. Tahapan Upload ke Repository GitHub (Terminal / Git Bash)</span>
-                        <button type="button" onclick="copyTextSnippet('gh-cli-snippet', 'Perintah Git')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-navy-900 font-semibold">
-                            <i class="fa-solid fa-copy mr-1"></i>Salin Perintah Git
-                        </button>
-                    </div>
-                    <pre id="gh-cli-snippet" class="p-3.5 rounded-xl bg-navy-950 text-cyan-300 font-mono text-[11px] overflow-x-auto leading-relaxed">${esc(gitCommands)}</pre>
-                </div>
-
-                <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
-                    <div class="font-bold text-navy-900">3. Cara Share Online Gratis via GitHub Pages:</div>
-                    <ol class="list-decimal list-inside space-y-1 text-slate-600">
-                        <li>Buka repository Anda di <strong>github.com</strong> &rarr; klik tab <strong>Settings</strong>.</li>
-                        <li>Pilih menu <strong>Pages</strong> di sidebar kiri.</li>
-                        <li>Pada bagian <strong>Build and deployment &rarr; Branch</strong>, pilih <code>main</code> dan folder <code>/ (root)</code>, lalu klik <strong>Save</strong>.</li>
-                        <li>Tunggu 1–2 menit hingga muncul tautan publik <code>https://username.github.io/cbt-smpn38-bandarlampung/</code> yang siap dibagikan ke guru dan siswa.</li>
-                    </ol>
-                </div>
             </div>
-        `, 'max-w-2xl');
+        `, 'max-w-lg');
+    };
+
+    window.copyCleanAppScript = function(asDownload = false) {
+        const clone = document.documentElement.cloneNode(true);
+        const appEl = clone.querySelector('#app');
+        if (appEl) {
+            appEl.innerHTML = `<div class="min-h-screen flex items-center justify-center bg-navy-950 text-white"><p class="text-sm">Memuat CBT SMPN 38...</p></div>`;
+        }
+        const printEl = clone.querySelector('#print-area');
+        if (printEl) printEl.innerHTML = '';
+        const toastEl = clone.querySelector('#toast-container');
+        if (toastEl) toastEl.innerHTML = '';
+        const modalEl = clone.querySelector('#modal-root');
+        if (modalEl) {
+            modalEl.classList.add('hidden');
+            modalEl.classList.remove('flex');
+        }
+        const fullHtml = '<!DOCTYPE html>\n' + clone.outerHTML;
+
+        if (asDownload) {
+            const blob = new Blob([fullHtml], { type: 'text/html;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'index.html';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            URL.revokeObjectURL(url);
+            showToast('File index.html siap upload ke GitHub berhasil diunduh.', 'success');
+        } else if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(fullHtml).then(() => {
+                showToast('Seluruh script HTML aplikasi berhasil disalin ke clipboard!', 'success');
+            }).catch(() => {
+                showToast('Gunakan tombol Unduh index.html untuk menyimpan file.', 'info');
+            });
+        } else {
+            showToast('Gunakan tombol Unduh index.html untuk menyimpan file.', 'info');
+        }
     };
 
     window.addEventListener('DOMContentLoaded', bootstrapApp);
